@@ -1,0 +1,38 @@
+{
+  "name": "8W8",
+  "vendor": "athousanddetails",
+  "uid": "T8W8",
+  "version": 1300,
+  "so": "tr8w8.so",
+  "targets": [
+    "armv7",
+    "aarch64"
+  ],
+  "art": "html",
+  "build": {
+    "root": ".",
+    "sources": [
+      "src/dsp/sc808_plugin.cpp",
+      "src/dsp/sc808_engine.cpp",
+      "src/mpc_pads_engine.c"
+    ],
+    "cflags": [
+      "-Isrc",
+      "-Isrc/dsp",
+      "-Isrc/host",
+      "-std=gnu++14",
+      "-O3",
+      "-DTR_NOTE_MAP=1"
+    ],
+    "libs": [
+      "-lm",
+      "-lpthread"
+    ]
+  },
+  "layout": "layout.conf",
+  "params": "module.mpc.json",
+  "defines": {
+    "HAS_TRANSPORT": 1,
+    "HAS_LFO_BPM": 1
+  }
+}
