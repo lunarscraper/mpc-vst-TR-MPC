@@ -11,6 +11,11 @@
  * for every kit. The parameters "stems" and "stems_status" are the last two in module.mpc.json, so no VST parameter
  * index moves; STEMS is kept in the project (a tail on the engine's state blob) like a control.
  *
+ * NOTES (8W8 1.3.0, built with -DTR_NOTE_MAP=1): each voice plays on a MIDI note of its own choosing (params note_<v>,
+ * default C1 = 36 upward as before), set by turning it, by LEARN (tap, then play the note) or one of two layouts (C1 =
+ * 36-51, GM). A note that no voice has is dropped (only 0-15, the old drum-pad patch notes, still play pad n); note_in
+ * shows the last note that came in and what it played. Kept in the project with STEMS (" #notes=..." on the state).
+ *
  * One copy of this file lives in ports/common/; each port's src/ holds an identical copy (a port builds in a container
  * that only sees its own folder). tools/sync_common.py refreshes them, and stemrec.h with them.
  */
@@ -39,6 +44,9 @@ int trstem_voices(void);
 const char *trstem_voice(int v);        /* short name, in the file name: "BD" */
 const char *trstem_voice_info(int v);   /* for take.txt: "bass drum" */
 void trstem_attach(void *dsp, float *buf);   /* NULL detaches */
+#if TR_NOTE_MAP
+int trnote_engine_note(int v);   /* the note that plays voice v in the kit's engine, whatever its own note map is set to */
+#endif
 
 #define MIDI_SOURCE_EXTERNAL 2
 #define DRUM_PAD_BASE_NOTE 36
@@ -68,6 +76,7 @@ static double host_beat(void) { return -1.0; }   /* the DSPs fall back to counti
 enum { ST_IDLE, ST_REC, ST_TAIL };
 #define ST_MAXV 16
 #define ST_STATE_TAG " #stems="   /* the tail on the state blob: " #stems=<0..2>" */
+#define ST_NOTES_TAG " #notes="   /* and after it (NOTES, 1.3.0): " #notes=<note of voice 0>,<voice 1>,..." */
 
 typedef struct {
     void *dsp;
@@ -80,6 +89,12 @@ typedef struct {
     int state, attached;
     int tail, quiet;
     char info[ST_MAXV + 2][96];
+#if TR_NOTE_MAP
+    unsigned char note[ST_MAXV];    /* the MIDI note each voice plays on */
+    signed char learn;              /* voice waiting for a note (LEARN), -1 none */
+    unsigned changed;               /* params to report to the host (mpc_engine_changed): bit v note_<v>, 16+v learn_<v> */
+    char in[48];                    /* note_in: the last note that came in */
+#endif
 } inst_t;
 
 static void stems_base(const inst_t *I, char *buf, int len) {
@@ -188,6 +203,96 @@ static float stems_collect(inst_t *I, const int16_t *out, int frames) {
     return peak;
 }
 
+/* ---- NOTES ------------------------------------------------------------------------------------------------------ */
+#if TR_NOTE_MAP
+static const unsigned char GM_NOTES[16] = { 36, 38, 41, 45, 48, 64, 62, 63, 37, 75, 70, 39, 56, 42, 46, 49 };   /* 8W8's voices */
+
+static void note_name(int n, char *b, int len) {   /* Akai's names: 36 = C1, 60 = C3 */
+    static const char *const nm[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    snprintf(b, len, "%s%d", nm[n % 12], n / 12 - 2);
+}
+
+/* "note_bd" -> 0; prefix "note_" or "learn_" */
+static int note_voice(const inst_t *I, const char *k, const char *prefix) {
+    size_t pl = strlen(prefix);
+    if (strncmp(k, prefix, pl)) return -1;
+    for (int v = 0; v < I->nv; v++) {
+        const char *s = trstem_voice(v), *t = k + pl;
+        while (*s && *t && (*s | 0x20) == *t) s++, t++;
+        if (!*s && (!*t || !strcmp(t, "_display"))) return v;
+    }
+    return -1;
+}
+
+static void notes_layout(inst_t *I, int gm) {
+    for (int v = 0; v < I->nv; v++) {
+        int n = gm && I->nv == 16 ? GM_NOTES[v] : 36 + v;
+        if (I->note[v] != n) { I->note[v] = (unsigned char)n; I->changed |= 1u << v; }
+    }
+}
+
+static void learn_set(inst_t *I, int v) {   /* v -1: none */
+    if (I->learn >= 0 && I->learn != v) I->changed |= 1u << (16 + I->learn);
+    I->learn = (signed char)v;
+}
+
+/* a note-on/off/aftertouch: play the voices on its note; LEARN takes the first note-on */
+static void notes_midi(inst_t *I, const uint8_t *m, int n) {
+    const uint8_t type = m[0] & 0xF0, note = m[1] & 0x7F;
+    const int on = type == 0x90 && n > 2 && m[2] > 0;
+    char nm[8], who[64] = "";
+    if (on && I->learn >= 0) {
+        int v = I->learn;
+        if (I->note[v] != note) { I->note[v] = note; I->changed |= 1u << v; }
+        I->changed |= 1u << (16 + v);
+        I->learn = -1;
+    }
+    int hit = 0;
+    for (int v = 0; v < I->nv; v++)
+        if (I->note[v] == note) {
+            uint8_t t[3] = { m[0], (uint8_t)trnote_engine_note(v), n > 2 ? m[2] : 0 };
+            api->on_midi(I->dsp, t, 3, MIDI_SOURCE_EXTERNAL);
+            if (on) snprintf(who + strlen(who), sizeof who - strlen(who), "%s%s", hit ? "+" : "", trstem_voice(v));
+            hit = 1;
+        }
+    if (!hit && note < DRUM_PAD_COUNT && note < I->nv) {   /* the MPC OS drum-pad patch: pad n sends note n-1 */
+        uint8_t t[3] = { m[0], (uint8_t)trnote_engine_note(note), n > 2 ? m[2] : 0 };
+        api->on_midi(I->dsp, t, 3, MIDI_SOURCE_EXTERNAL);
+        if (on) snprintf(who, sizeof who, "PAD %d: %s", note + 1, trstem_voice(note));
+        hit = 1;
+    }
+    if (on) {
+        note_name(note, nm, sizeof nm);
+        snprintf(I->in, sizeof I->in, "IN %d %s  >  %s", note, nm, hit ? who : "NOTHING");
+    }
+}
+
+/* the project's tail: " #notes=36,37,..." (all voices, in voice order) */
+static void notes_load(inst_t *I, const char *s) {
+    for (int v = 0; v < I->nv && *s; v++) {
+        int n = atoi(s);
+        if (n >= 0 && n <= 127 && I->note[v] != n) { I->note[v] = (unsigned char)n; I->changed |= 1u << v; }
+        s = strchr(s, ',');
+        if (!s) break;
+        s++;
+    }
+}
+
+int mpc_engine_changed(void *p, char *key, int len) {
+    inst_t *I = p;
+    for (int b = 0; b < 32; b++)
+        if (I->changed & (1u << b)) {
+            I->changed &= ~(1u << b);
+            const char *s = trstem_voice(b & 15);
+            int o = snprintf(key, len, b < 16 ? "note_" : "learn_");
+            for (; *s && o < len - 1; s++) key[o++] = (char)(*s | 0x20);
+            key[o] = 0;
+            return o;
+        }
+    return 0;
+}
+#endif
+
 /* ---- the engine ------------------------------------------------------------------------------------------------- */
 
 static void *create(const char *dir) {
@@ -203,6 +308,11 @@ static void *create(const char *dir) {
         I->frames = calloc((size_t)(I->nv + 2) * TRSTEM_FRAMES, sizeof(float));
         if (!I->buf || !I->frames) I->nv = 0;
     }
+#if TR_NOTE_MAP
+    for (int v = 0; v < ST_MAXV; v++) I->note[v] = (unsigned char)(36 + v);
+    I->learn = -1;
+    snprintf(I->in, sizeof I->in, "PLAY A PAD OR NOTE");
+#endif
     return I;
 }
 
@@ -220,6 +330,12 @@ static void destroy(void *p) {
 static void midi(void *p, const uint8_t *m, int n) {
     void *i = ((inst_t *)p)->dsp;
     const uint8_t type = m[0] & 0xF0;
+#if TR_NOTE_MAP
+    if (((inst_t *)p)->nv > 0 && n >= 2 && (type == 0x80 || type == 0x90 || type == 0xA0)) {
+        notes_midi(p, m, n);
+        return;
+    }
+#endif
     if (n >= 2 && (type == 0x80 || type == 0x90 || type == 0xA0) && m[1] < DRUM_PAD_COUNT) {
         uint8_t t[4] = { m[0], (uint8_t)(m[1] + DRUM_PAD_BASE_NOTE), n > 2 ? m[2] : 0, n > 3 ? m[3] : 0 };
         api->on_midi(i, t, n > 4 ? 4 : n, MIDI_SOURCE_EXTERNAL);
@@ -239,6 +355,26 @@ static void set_param(void *p, const char *k, const char *v) {
     if (!strcmp(k, "lfo_bpm")) { float b = (float)atof(v); if (b > 20.0f) g_bpm = b; return; }
     if (!strcmp(k, "stems")) { stems_set(I, atoi(v)); return; }
     if (!strcmp(k, "stems_status")) return;
+#if TR_NOTE_MAP
+    if (I->nv > 0) {
+        int x;
+        if ((x = note_voice(I, k, "note_")) >= 0) {
+            int nn = (int)lroundf((float)atof(v));
+            I->note[x] = (unsigned char)(nn < 0 ? 0 : nn > 127 ? 127 : nn);
+            return;
+        }
+        if ((x = note_voice(I, k, "learn_")) >= 0) {   /* ON waits for the next note; another voice's LEARN ends this one */
+            if (atoi(v)) learn_set(I, x);
+            else if (I->learn == x) I->learn = -1;
+            return;
+        }
+        if (!strcmp(k, "notes_c1") || !strcmp(k, "notes_gm")) {
+            if (atoi(v)) { learn_set(I, -1); notes_layout(I, k[6] == 'g'); }
+            return;
+        }
+        if (!strcmp(k, "note_in")) return;
+    }
+#endif
     if (!strcmp(k, "state")) {   /* the engine's blob, then (since 1.2.0) the STEMS tail; a blob without one leaves STEMS */
         const char *t = strstr(v, ST_STATE_TAG);
         if (t) {
@@ -250,6 +386,10 @@ static void set_param(void *p, const char *k, const char *v) {
                 api->set_param(I->dsp, k, s);
                 free(s);
                 stems_set(I, atoi(t + strlen(ST_STATE_TAG)));
+#if TR_NOTE_MAP
+                const char *nt = strstr(t, ST_NOTES_TAG);
+                if (nt) notes_load(I, nt + strlen(ST_NOTES_TAG));
+#endif
                 return;
             }
         }
@@ -261,11 +401,38 @@ static int get_param(void *p, const char *k, char *b, int n) {
     inst_t *I = p;
     if (!strcmp(k, "stems")) return snprintf(b, n, "%d", I->mode);
     if (!strcmp(k, "stems_status")) return stems_status(I, b, n);
+#if TR_NOTE_MAP
+    if (I->nv > 0) {
+        int x;
+        if ((x = note_voice(I, k, "note_")) >= 0) {
+            if (strstr(k, "_display")) {   /* the value under the knob: "36  C1" */
+                char nm[8];
+                note_name(I->note[x], nm, sizeof nm);
+                return snprintf(b, n, "%d  %s", I->note[x], nm);
+            }
+            return snprintf(b, n, "%d", I->note[x]);
+        }
+        if ((x = note_voice(I, k, "learn_")) >= 0) return snprintf(b, n, "%d", I->learn == x);
+        if (!strcmp(k, "notes_c1") || !strcmp(k, "notes_gm")) return snprintf(b, n, "0");
+        if (!strcmp(k, "note_in")) return snprintf(b, n, "%s", I->in);
+    }
+#endif
     if (!strcmp(k, "state")) {
         int len = api->get_param(I->dsp, k, b, n);
         if (len <= 0 || len >= n) return len;
         int t = snprintf(b + len, n - len, ST_STATE_TAG "%d", I->mode);
-        return t > 0 && len + t < n ? len + t : (b[len] = 0, len);   /* no room: the blob alone */
+        if (!(t > 0 && len + t < n)) return b[len] = 0, len;   /* no room: the blob alone */
+        len += t;
+#if TR_NOTE_MAP
+        if (I->nv > 0) {   /* NOTES after STEMS: " #notes=36,37,..." */
+            int o = snprintf(b + len, n - len, ST_NOTES_TAG);
+            for (int v = 0; v < I->nv && o > 0 && len + o < n; v++)
+                o += snprintf(b + len + o, n - len - o, v ? ",%d" : "%d", I->note[v]);
+            if (o > 0 && len + o < n) len += o;
+            else b[len] = 0;
+        }
+#endif
+        return len;
     }
     return api->get_param(I->dsp, k, b, n);
 }
