@@ -70,6 +70,28 @@ recorder (`ports/common/stemrec.h`).
 - STEMS is saved with the project. Its two parameters are the last ones, so automation and saved projects from
   1.1.x keep every index.
 
+### NOTES: which MIDI note plays which voice (8W8 1.3.0, this fork)
+
+8W8 has a **NOTES** page: per voice a knob for its MIDI note (the note and its name, Akai's way: 36 = C1, 60 = C3) and
+a **LEARN** button: tap it (it reads PLAY...), then hit the pad or key, or let the sequencer play the note; the voice
+takes that note and LEARN goes off. Along the foot: **LAST NOTE** shows the last note that came in and what it played
+(`IN 38 D1 > SD`, or `NOTHING`), and two one-tap layouts, **C1 = 36-51** (the factory order, as before) and
+**GM DRUMS** (BD 36, RS 37, SD 38, CP 39, LT 41, CH 42, MT 45, OH 46, HT 48, CY 49, CB 56, MC 62, HC 63, LC 64, MA 70,
+CL 75). The 16 note knobs are also the page's Q-Links.
+
+| Voice | BD | SD | LT | MT | HT | LC | MC | HC | RS | CL | MA | CP | CB | CH | OH | CY |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Default note | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45 | 46 | 47 | 48 | 49 | 50 | 51 |
+
+- Two voices may share a note: both play (a layered hit).
+- A note no voice has is ignored. Only notes 0-15 (what the old MPC OS drum-pad patch sends: pad n = note n-1) still
+  play pad n's voice when no voice is set to them. Before 1.3.0 the Ableton Move pad notes (68-71, 76-79, 84-87, 92-95)
+  also triggered voices, and the hidden General MIDI note map; neither does now (GM DRUMS replaces the latter).
+- The notes are saved with the project (after STEMS on the state); a project from 1.2.x opens with the default notes.
+  Their parameters come after everything else, so no automation or Q-Link index moves.
+- The PUNCH page holds the Punch kick's own controls and its MODEL switch (808 / PUNCH); STEMS sits on FX/MASTER
+  under VELOCITY.
+
 ### 6W6, TR-606
 Eight voices, fitted against recordings of a real TR-606: bass drum, snare (with a Decay control), low and high tom, closed and open hat, cymbal, plus a hand clap on the spare pad. The hats and cymbal use banks of measured partials from hardware. Kick Attack goes from a softened onset to the original punch. Hat choke is a switch (Off, CH cuts OH, Mutual).
 
@@ -108,8 +130,10 @@ Then add the plugin to a track from the plugin browser: the drum machines and TR
 ## Status
 
 - **TR-MPC 1.0.0** and **TR-MPC Tap FX 1.0.0** are released (MPC OS 3.x; tested on a Force, MPC OS 3.9.1.2).
-- This fork: 6W6, 8W8, CW-78 and 9W9 1.2.0 add STEMS (above); 8W8 also has the punch kick (BD MODEL, on the
-  FX/MASTER page). Tested offline (`tools/test_stems.sh`, `tools/test_ci.sh`), not yet on the device. TR-MPC's engine patches
+- This fork, **8W8 1.3.0**: the NOTES page (above), sd88me's realistic 808 skin (November 2026) with this fork's PUNCH page and
+  STEMS on FX/MASTER, Gen2 (aarch64) target, built against open-mpc/mpc-vst-plugins 70c1623. Tested offline
+  (`tools/test_ci.sh 8w8`, `tools/test_stems.sh 8w8`), not yet on the device.
+- This fork: 6W6, 8W8, CW-78 and 9W9 1.2.0 add STEMS (above); 8W8 also has the punch kick (BD MODEL; PUNCH page since 1.3.0). Tested offline (`tools/test_stems.sh`, `tools/test_ci.sh`), not yet on the device. TR-MPC's engine patches
   (`ports/trkit/patches/`) are regenerated to apply to these engines; TR-MPC itself has no STEMS.
 - 6W6, 8W8, CW-78 and 9W9 are at 1.1.1 (MPC OS 2.x skin shape, readable menu pickers, FX/MASTER page, host transport and tempo for the kits); not yet tested on a 2.x unit.
 - The drum-machine skins are auto-generated layouts (palette from the original web UIs). Their knob caps and plates are drawn, but the web UIs' sequencer and pad strip are not reproduced.
